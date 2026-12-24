@@ -264,9 +264,12 @@ append_transcript() {
 
 # --- Main processing ---------------------------------------------------------
 
+FAILED=0    # memos the last pass could not save. Not a return code: `process_new_memos || true` would switch `set -e` off inside
+
 process_new_memos() {
     local skip_state="${1:-false}"
     local count=0
+    local failed=0      # memos that could not be saved this time; they stay unprocessed and are tried again
     local recordings
     recordings=$(get_recordings)
 
@@ -296,6 +299,7 @@ process_new_memos() {
         local wav_path="$TMP_DIR/$(basename "$filename" .m4a).wav"
         if ! convert_to_wav "$memo_path" "$wav_path"; then
             log "ERROR: Failed to convert $filename to WAV"
+            failed=$((failed + 1))
             continue
         fi
 
@@ -319,10 +323,12 @@ process_new_memos() {
         local rec_time="${datetime##* }"  # just the HH:MM:SS part
 
         local note_path
-        note_path=$(resolve_weekly_note "$rec_date")
+        # `|| true`: under `set -e` a missing note would end the script before the other memos are handled
+        note_path=$(resolve_weekly_note "$rec_date") || true
 
         if [[ -z "$note_path" ]]; then
             log "Skipping $filename — no weekly note for $rec_date"
+            failed=$((failed + 1))
             continue
         fi
 
@@ -343,6 +349,8 @@ process_new_memos() {
     else
         log "Done — processed $count memo(s)."
     fi
+
+    FAILED=$failed
 }
 
 # --- Entry point -------------------------------------------------------------
@@ -404,5 +412,11 @@ case "${1:-}" in
         # Retry once after another delay — catches slow iCloud syncs
         sleep 30
         process_new_memos
+
+        # The scheduled run reads the exit code, so a memo that did not get through must not look like success
+        if (( FAILED > 0 )); then
+            log "ERROR: $FAILED memo(s) could not be saved. They are tried again on the next run."
+            exit 1
+        fi
         ;;
 esac
